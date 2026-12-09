@@ -9,7 +9,6 @@
 <style>
   ::-webkit-scrollbar{width:5px}
   ::-webkit-scrollbar-thumb{background:#888;border-radius:9999px}
-
   #messages{
     background-color:#efeae2;
     background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Ccircle cx='40' cy='40' r='2' fill='%23b2a99a' opacity='0.35'/%3E%3C/svg%3E");
@@ -18,28 +17,57 @@
     background-color:#0b141a;
     background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Ccircle cx='40' cy='40' r='2' fill='%23ffffff' opacity='0.03'/%3E%3C/svg%3E");
   }
-
   .bubble-out{background:#d9fdd3}.dark .bubble-out{background:#005c4b;color:#e2ffc7}
-  .bubble-in {background:#ffffff}.dark .bubble-in {background:#1f2c33;color:#e9edef}
-
+  .bubble-in{background:#ffffff}.dark .bubble-in{background:#1f2c33;color:#e9edef}
   @keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
   .msg-anim{animation:fadeIn .18s ease}
-
   @keyframes shake{0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-8px)}40%,80%{transform:translateX(8px)}}
   .shake{animation:shake .4s ease}
-
   @keyframes ticker{0%{transform:translateX(100%)}100%{transform:translateX(-110%)}}
-  .ticker-run{display:inline-block;animation:ticker 20s linear infinite}
-
-  /* delete btn — hidden by default, show on hover of MY bubble */
+  .ticker-run{display:inline-block;animation:ticker 22s linear infinite}
   .my-bubble:hover .del-btn{opacity:1}
   .del-btn{opacity:0;transition:opacity .15s}
 </style>
 </head>
 <body class="bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100 h-screen flex items-center justify-center font-sans">
 
+<!-- ══════════════ FIREBASE SETUP SCREEN ══════════════
+     Shown ONCE if no config saved. User pastes their
+     Firebase project config here — stored in localStorage.
+════════════════════════════════════════════════════════ -->
+<div id="setup-screen" class="hidden w-full max-w-lg px-4">
+  <div class="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl overflow-hidden">
+    <div class="bg-[#008069] px-6 py-6 text-center">
+      <div class="text-4xl mb-1">⚙️</div>
+      <h1 class="text-white text-xl font-bold">Firebase Setup</h1>
+      <p class="text-green-100 text-xs mt-1">One-time setup — saved in this browser</p>
+    </div>
+    <div class="p-6 space-y-3">
+      <p class="text-sm text-gray-600 dark:text-gray-300">
+        Paste your <strong>Firebase project config</strong> below.<br/>
+        Get it from: <span class="font-mono text-xs bg-gray-100 dark:bg-gray-700 px-1 rounded">Firebase Console → Project Settings → Your apps → Web</span>
+      </p>
+      <div class="grid grid-cols-1 gap-2">
+        <input id="cfg-apiKey"    placeholder="apiKey"            class="cfg-inp w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#008069]"/>
+        <input id="cfg-authDomain" placeholder="authDomain"       class="cfg-inp w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#008069]"/>
+        <input id="cfg-projectId"  placeholder="projectId"        class="cfg-inp w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#008069]"/>
+        <input id="cfg-appId"      placeholder="appId"            class="cfg-inp w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#008069]"/>
+      </div>
+      <p class="text-xs text-gray-400">storageBucket and messagingSenderId are optional.</p>
+      <button id="btn-save-cfg" class="w-full py-2.5 bg-[#008069] text-white rounded-xl font-semibold hover:opacity-90 transition text-sm">Save & Continue →</button>
+      <p id="cfg-error" class="text-red-500 text-xs text-center hidden"></p>
+      <details class="text-xs text-gray-400 mt-1">
+        <summary class="cursor-pointer hover:text-gray-600">📋 Paste entire config JSON instead</summary>
+        <textarea id="cfg-json" rows="6" placeholder='Paste the full firebaseConfig = { ... } object here'
+          class="mt-2 w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#008069]"></textarea>
+        <button id="btn-parse-json" class="mt-1 w-full py-2 bg-gray-600 text-white rounded-xl text-xs hover:opacity-90">Parse JSON</button>
+      </details>
+    </div>
+  </div>
+</div>
+
 <!-- ══════════════ LOCK SCREEN ══════════════ -->
-<div id="lock-screen" class="w-full max-w-sm px-4">
+<div id="lock-screen" class="hidden w-full max-w-sm px-4">
   <div class="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl overflow-hidden">
     <div class="bg-[#008069] px-6 py-8 text-center">
       <div class="text-5xl mb-2">🔐</div>
@@ -58,25 +86,24 @@
           class="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-[#008069]"/>
         <p class="text-xs text-gray-400 mt-1.5">Only authorised members may enter.</p>
       </div>
-      <button id="btn-enter" class="w-full py-3 bg-[#008069] text-white rounded-xl font-semibold hover:opacity-90 transition text-sm">
-        Enter Chat →
-      </button>
+      <button id="btn-enter" class="w-full py-3 bg-[#008069] text-white rounded-xl font-semibold hover:opacity-90 transition text-sm">Enter Chat →</button>
       <p id="lock-error" class="text-red-500 text-xs text-center hidden font-medium"></p>
     </div>
   </div>
   <p class="text-center text-xs text-gray-400 mt-4">Messages are AES-256-GCM encrypted in your browser.</p>
+  <p class="text-center mt-2">
+    <button id="btn-reset-cfg" class="text-xs text-gray-300 hover:text-gray-500 underline">Reset Firebase config</button>
+  </p>
 </div>
 
 <!-- ══════════════ CHAT SCREEN ══════════════ -->
 <div id="chat-screen" class="hidden w-full h-screen flex flex-col max-w-2xl mx-auto shadow-2xl">
 
-  <!-- Breaking news ticker — only shows when a 🚨 message arrives -->
+  <!-- Breaking ticker -->
   <div id="news-ticker" class="hidden bg-red-600 text-white text-xs font-bold px-4 py-1.5 overflow-hidden flex-shrink-0 flex items-center gap-2 select-none">
-    <span class="flex-shrink-0 animate-pulse mr-1">🚨 BREAKING NEWS</span>
-    <div class="overflow-hidden flex-1 h-4">
-      <span id="ticker-text" class="ticker-run whitespace-nowrap"></span>
-    </div>
-    <button id="ticker-close" class="ml-2 opacity-70 hover:opacity-100 flex-shrink-0">✕</button>
+    <span class="flex-shrink-0 animate-pulse">🚨 BREAKING</span>
+    <div class="overflow-hidden flex-1 h-4"><span id="ticker-text" class="ticker-run whitespace-nowrap"></span></div>
+    <button id="ticker-close" class="ml-2 opacity-70 hover:opacity-100">✕</button>
   </div>
 
   <!-- Top bar -->
@@ -86,51 +113,41 @@
       <div class="text-white font-semibold text-sm">CipherChat</div>
       <div id="room-label" class="text-green-100 text-xs truncate"></div>
     </div>
-    <button id="btn-theme" class="text-white opacity-70 hover:opacity-100 p-1.5 rounded-lg hover:bg-white/10 transition" title="Toggle dark mode">🌙</button>
+    <button id="btn-theme" class="text-white opacity-70 hover:opacity-100 p-1.5 rounded-lg hover:bg-white/10 transition" title="Dark mode">🌙</button>
     <button id="btn-notif" class="text-white opacity-70 hover:opacity-100 p-1.5 rounded-lg hover:bg-white/10 transition text-lg" title="Enable notifications">🔔</button>
     <button id="btn-lock"  class="text-white opacity-70 hover:opacity-100 px-2.5 py-1 rounded-lg hover:bg-white/10 transition text-xs font-semibold">🔒 Lock</button>
   </div>
 
-  <!-- Messages area -->
+  <!-- Messages -->
   <div id="messages" class="flex-1 overflow-y-auto px-4 py-4 space-y-1"></div>
 
   <!-- Input bar -->
   <div class="bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 px-3 py-2 flex items-end gap-2 flex-shrink-0 relative">
-
-    <!-- Emoji picker -->
     <div class="relative flex-shrink-0">
       <div id="emoji-picker" class="hidden absolute bottom-12 left-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-xl p-3 grid grid-cols-8 gap-1.5 z-30 w-64"></div>
       <button id="btn-emoji" class="p-2 text-gray-400 hover:text-[#008069] rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 transition">
         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="10"/><path d="M8 13s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
       </button>
     </div>
-
-    <!-- Attach -->
     <button id="btn-attach" class="p-2 text-gray-400 hover:text-[#008069] rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 transition flex-shrink-0">
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"/></svg>
     </button>
     <input id="file-input" type="file" accept="image/*,video/*,audio/*" class="hidden"/>
-
-    <!-- Text input -->
     <textarea id="msg-input" rows="1"
-      placeholder="Message… (prefix with 🚨 for Breaking News)"
+      placeholder="Message… (prefix 🚨 for Breaking News)"
       class="flex-1 resize-none bg-gray-100 dark:bg-gray-700 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#008069] max-h-28 overflow-y-auto"></textarea>
-
-    <!-- Voice -->
     <button id="btn-voice" class="p-2 text-gray-400 hover:text-[#008069] rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 transition flex-shrink-0">
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
     </button>
-
-    <!-- Send -->
     <button id="btn-send" class="p-2.5 bg-[#008069] text-white rounded-xl hover:opacity-90 transition flex-shrink-0">
       <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg>
     </button>
   </div>
 
   <!-- Recording bar -->
-  <div id="rec-bar" class="hidden bg-red-50 dark:bg-red-900/20 px-4 py-2 flex items-center gap-3 border-t border-red-100 dark:border-red-800 flex-shrink-0">
+  <div id="rec-bar" class="hidden bg-red-50 dark:bg-red-900/20 px-4 py-2 flex items-center gap-3 border-t border-red-100 flex-shrink-0">
     <div class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
-    <span class="text-xs text-red-600 dark:text-red-400 font-medium">Recording…</span>
+    <span class="text-xs text-red-600 font-medium">Recording…</span>
     <span id="rec-timer" class="text-xs text-red-500 font-mono">0:00</span>
     <button id="btn-cancel-rec" class="ml-auto text-xs text-red-500 hover:text-red-700 font-medium">✕ Cancel</button>
   </div>
@@ -146,76 +163,25 @@
 </div>
 
 <!-- Toast -->
-<div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-xl shadow-lg text-white text-sm font-medium bg-gray-800"></div>
-
-<!-- ══════════════════════════════════════════════════
-     SERVICE WORKER (inline) for push on mobile/PWA
-     ══════════════════════════════════════════════════ -->
-<script>
-// Register a minimal SW so notifications work on mobile when site is in background
-const SW_SRC = `
-self.addEventListener('notificationclick', e => {
-  e.notification.close();
-  e.waitUntil(clients.matchAll({type:'window'}).then(list => {
-    for (const c of list) { if (c.url && 'focus' in c) return c.focus(); }
-    if (clients.openWindow) return clients.openWindow('/');
-  }));
-});
-self.addEventListener('push', e => {
-  const d = e.data ? e.data.json() : {};
-  e.waitUntil(self.registration.showNotification(d.title||'CipherChat', {
-    body: d.body||'New message', icon: d.icon||'', tag: d.tag||'cc'
-  }));
-});
-`;
-if('serviceWorker' in navigator){
-  const blob = new Blob([SW_SRC],{type:'text/javascript'});
-  const url  = URL.createObjectURL(blob);
-  navigator.serviceWorker.register(url).catch(()=>{});
-}
-</script>
+<div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-xl shadow-lg text-white text-sm font-medium bg-gray-800 max-w-xs text-center"></div>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
   getFirestore, collection, addDoc, onSnapshot,
-  query, orderBy, serverTimestamp, doc, deleteDoc, getDoc, setDoc
+  query, orderBy, serverTimestamp, doc, deleteDoc
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
 /* ══════════════════════════════════════
-   FIREBASE CONFIG  ← paste yours here
-══════════════════════════════════════ */
-const firebaseConfig = {
-  apiKey            : "AIzaSyDEMO_REPLACE_WITH_YOUR_KEY",
-  authDomain        : "cipherchat-demo.firebaseapp.com",
-  projectId         : "cipherchat-demo",
-  storageBucket     : "cipherchat-demo.appspot.com",
-  messagingSenderId : "000000000000",
-  appId             : "1:000000000000:web:0000000000000000"
-};
-
-/* ══════════════════════════════════════
-   HARD-CODED ACCESS CODE
-   Change "2027" here to update it.
+   ACCESS CODE — change here to update
 ══════════════════════════════════════ */
 const ACCESS_CODE = "2027";
 
-const app = initializeApp(firebaseConfig);
-const db  = getFirestore(app);
-
-/* ── STATE ── */
-let myName    = '';
-let roomId    = '';
-let cryptoKey = null;
-let unsub     = null;
-let mediaRec  = null, recChunks = [], recInt = null, recSecs = 0;
-const seenIds = new Set();   // IDs we've already notified about
-
-/* ── DOM HELPERS ── */
+/* ══ DOM ══ */
 const $   = id => document.getElementById(id);
 const esc = s  => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 
-function toast(msg, dur=2600){
+function toast(msg, dur=3000){
   const t=$('toast'); t.textContent=msg; t.classList.remove('hidden');
   clearTimeout(t._t); t._t=setTimeout(()=>t.classList.add('hidden'),dur);
 }
@@ -224,8 +190,105 @@ function fmtTime(ts){
   const d=ts.toDate?ts.toDate():new Date(ts);
   return d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 }
+function showScreen(id){
+  ['setup-screen','lock-screen','chat-screen'].forEach(s=>$(s).classList.add('hidden'));
+  $(id).classList.remove('hidden');
+}
 
-/* ── CRYPTO ── */
+/* ══════════════════════════════════════
+   FIREBASE CONFIG — stored in localStorage
+   so the admin pastes it once in the browser
+══════════════════════════════════════ */
+const CFG_KEY = 'cipherchat_firebase_cfg';
+
+function loadSavedConfig(){
+  try{ return JSON.parse(localStorage.getItem(CFG_KEY)||'null'); }
+  catch{ return null; }
+}
+function saveConfig(cfg){ localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); }
+
+/* ── Setup screen ── */
+$('btn-save-cfg').addEventListener('click', ()=>{
+  const cfg = {
+    apiKey      : $('cfg-apiKey').value.trim(),
+    authDomain  : $('cfg-authDomain').value.trim(),
+    projectId   : $('cfg-projectId').value.trim(),
+    appId       : $('cfg-appId').value.trim()
+  };
+  if(!cfg.apiKey||!cfg.projectId||!cfg.appId){
+    $('cfg-error').textContent='apiKey, projectId and appId are required.';
+    $('cfg-error').classList.remove('hidden'); return;
+  }
+  saveConfig(cfg);
+  bootApp(cfg);
+});
+
+$('btn-parse-json').addEventListener('click', ()=>{
+  try{
+    let raw = $('cfg-json').value.trim();
+    // Strip "const firebaseConfig = " wrapper if present
+    raw = raw.replace(/^.*?=\s*/,'').replace(/;?\s*$/,'');
+    const cfg = JSON.parse(raw);
+    if(cfg.apiKey)    $('cfg-apiKey').value    = cfg.apiKey;
+    if(cfg.authDomain)$('cfg-authDomain').value= cfg.authDomain;
+    if(cfg.projectId) $('cfg-projectId').value = cfg.projectId;
+    if(cfg.appId)     $('cfg-appId').value     = cfg.appId;
+    $('cfg-error').classList.add('hidden');
+    toast('Parsed ✓ — now click Save & Continue');
+  }catch(e){
+    $('cfg-error').textContent='Could not parse JSON: '+e.message;
+    $('cfg-error').classList.remove('hidden');
+  }
+});
+
+$('btn-reset-cfg').addEventListener('click', ()=>{
+  localStorage.removeItem(CFG_KEY);
+  showScreen('setup-screen');
+  toast('Config cleared — paste a new one');
+});
+
+/* ══════════════════════════════════════
+   BOOT APP with config
+══════════════════════════════════════ */
+let db = null;
+
+function bootApp(cfg){
+  try{
+    // Avoid re-initialising if already done (HMR / multiple calls)
+    const existing = getApps();
+    const fbApp = existing.length ? existing[0] : initializeApp(cfg);
+    db = getFirestore(fbApp);
+    showScreen('lock-screen');
+  }catch(e){
+    $('cfg-error').textContent = 'Firebase init failed: '+e.message+'. Check your config.';
+    $('cfg-error').classList.remove('hidden');
+    showScreen('setup-screen');
+  }
+}
+
+/* ── On page load: check for saved config ── */
+(function init(){
+  const saved = loadSavedConfig();
+  if(saved && saved.apiKey && saved.projectId && saved.appId){
+    bootApp(saved);
+  } else {
+    showScreen('setup-screen');
+  }
+})();
+
+/* ══════════════════════════════════════
+   STATE
+══════════════════════════════════════ */
+let myName    = '';
+let roomId    = '';
+let cryptoKey = null;
+let unsub     = null;
+let mediaRec  = null, recChunks=[], recInt=null, recSecs=0;
+const seenIds = new Set();
+
+/* ══════════════════════════════════════
+   CRYPTO
+══════════════════════════════════════ */
 async function sha256hex(s){
   const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));
   return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -234,7 +297,7 @@ async function deriveKey(secret,salt){
   const enc=new TextEncoder();
   const km=await crypto.subtle.importKey('raw',enc.encode(secret),'PBKDF2',false,['deriveKey']);
   return crypto.subtle.deriveKey(
-    {name:'PBKDF2',salt:enc.encode('cc-salt-'+salt),iterations:100000,hash:'SHA-256'},
+    {name:'PBKDF2',salt:enc.encode('cc-'+salt),iterations:100000,hash:'SHA-256'},
     km,{name:'AES-GCM',length:256},false,['encrypt','decrypt']
   );
 }
@@ -251,7 +314,186 @@ async function decrypt(ivB64,ctB64){
   }catch{return '[decryption failed]';}
 }
 
-/* ── IMAGE HELPERS ── */
+/* ══════════════════════════════════════
+   ENTER CHAT
+══════════════════════════════════════ */
+$('btn-enter').addEventListener('click', enterChat);
+$('inp-code').addEventListener('keydown', e=>{ if(e.key==='Enter') enterChat(); });
+
+async function enterChat(){
+  if(!db){ toast('Firebase not configured. Please set up first.'); showScreen('setup-screen'); return; }
+  const name=$('inp-name').value.trim();
+  const code=$('inp-code').value.trim();
+  if(!name){ showErr('Enter your name.'); return; }
+  if(code !== ACCESS_CODE){
+    const card=$('lock-screen').children[0];
+    card.classList.add('shake'); setTimeout(()=>card.classList.remove('shake'),500);
+    $('inp-code').value='';
+    showErr('❌ Wrong code. Access denied.'); return;
+  }
+  myName    = name;
+  roomId    = await sha256hex(ACCESS_CODE);
+  cryptoKey = await deriveKey(ACCESS_CODE, roomId);
+
+  showScreen('chat-screen');
+  $('room-label').textContent=`Secure Room · ${name}`;
+
+  if('Notification' in window && Notification.permission==='default'){
+    Notification.requestPermission();
+  }
+  subscribeMessages();
+}
+function showErr(msg){$('lock-error').textContent=msg;$('lock-error').classList.remove('hidden');}
+
+/* ══════════════════════════════════════
+   NOTIFICATIONS
+══════════════════════════════════════ */
+$('btn-notif').addEventListener('click', async()=>{
+  if(!('Notification' in window)){ toast('Notifications not supported here'); return; }
+  const p=await Notification.requestPermission();
+  toast(p==='granted'?'🔔 Notifications enabled!':'Blocked — allow in browser settings');
+});
+
+function fireNotif(senderName, plainText, msgId){
+  if(!('Notification' in window)||Notification.permission!=='granted') return;
+  const isBreaking=plainText.startsWith('🚨')||plainText.toUpperCase().startsWith('[BREAKING]');
+  const n=new Notification(
+    isBreaking?'🚨 Breaking News — CipherChat':`💬 New message from ${senderName}`,
+    {
+      body : isBreaking
+        ? plainText.replace(/^🚨\s*/,'').replace(/^\[BREAKING\]\s*/i,'').slice(0,160)
+        : 'Open CipherChat to read.',
+      tag  : 'cc-'+msgId,
+      icon : 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#008069"/><text y=".9em" font-size="72" x="12">🔐</text></svg>'),
+      requireInteraction: isBreaking
+    }
+  );
+  n.onclick=()=>{ window.focus(); n.close(); };
+}
+
+/* ══════════════════════════════════════
+   SUBSCRIBE MESSAGES
+══════════════════════════════════════ */
+function subscribeMessages(){
+  if(unsub) unsub();
+  const q=query(collection(db,'rooms',roomId,'messages'),orderBy('sentAt','asc'));
+  unsub=onSnapshot(q, async snap=>{
+    const container=$('messages');
+    const atBottom=container.scrollHeight-container.scrollTop-container.clientHeight<140;
+    container.innerHTML='';
+    let latestBreaking=null;
+
+    for(const d of snap.docs){
+      const msg=d.data();
+      const mine=msg.senderName===myName;
+      await renderMsg(container,d.id,msg,mine);
+
+      if(!mine && !seenIds.has(d.id)){
+        const plain=await decrypt(msg.iv,msg.ciphertext);
+        if(!plain.startsWith('data:')){
+          fireNotif(msg.senderName,plain,d.id);
+          if(plain.startsWith('🚨')||plain.toUpperCase().startsWith('[BREAKING]'))
+            latestBreaking=plain;
+        }
+      }
+      seenIds.add(d.id);
+    }
+
+    if(latestBreaking){
+      $('ticker-text').textContent=latestBreaking.replace(/^🚨\s*/,'').replace(/^\[BREAKING\]\s*/i,'');
+      $('news-ticker').classList.remove('hidden');
+    }
+    if(atBottom) container.scrollTop=container.scrollHeight;
+  }, err=>{
+    toast('Firestore error: '+err.message+'. Check Firebase config & rules.',6000);
+  });
+}
+
+async function renderMsg(container,id,msg,mine){
+  const plain=await decrypt(msg.iv,msg.ciphertext);
+  const isBreaking=!plain.startsWith('data:')&&(plain.startsWith('🚨')||plain.toUpperCase().startsWith('[BREAKING]'));
+  let content='';
+  if(plain.startsWith('data:image/')){
+    const enc=encodeURIComponent(plain);
+    content=`<img src="${plain}" class="max-w-xs rounded-lg cursor-pointer hover:opacity-90" onclick="openLB('${enc}')" loading="lazy"/>`;
+  }else if(plain.startsWith('data:video/')){
+    content=`<video controls class="max-w-xs rounded-lg"><source src="${plain}"/></video>`;
+  }else if(plain.startsWith('data:audio/')){
+    content=`<audio controls class="w-48 mt-1"><source src="${plain}"/></audio>`;
+  }else{
+    const disp=plain.replace(/^🚨\s*/,'').replace(/^\[BREAKING\]\s*/i,'');
+    content=`<span class="break-words whitespace-pre-wrap${isBreaking?' font-semibold text-red-600 dark:text-red-400':''}">${isBreaking?'🚨 ':''}${esc(disp)}</span>`;
+  }
+  const delBtn=mine
+    ?`<button class="del-btn absolute -top-2 -right-2 bg-red-500 hover:bg-red-600 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center shadow z-10"
+        onclick="delMsg('${id}')" title="Delete my message">✕</button>`:'';
+
+  const wrap=document.createElement('div');
+  wrap.className=`flex ${mine?'justify-end':'justify-start'} mb-1 msg-anim`;
+  wrap.innerHTML=`
+    <div class="relative ${mine?'my-bubble':''} max-w-[72%]">
+      ${delBtn}
+      <div class="rounded-2xl px-3 py-2 shadow-sm
+        ${mine?'bubble-out rounded-br-sm':'bubble-in rounded-bl-sm'}
+        ${isBreaking?'ring-2 ring-red-400':''}">
+        ${!mine?`<div class="text-xs font-semibold text-[#008069] mb-0.5">${esc(msg.senderName)}</div>`:''}
+        ${content}
+        <div class="flex items-center justify-end gap-1 mt-0.5">
+          <span class="text-xs text-gray-400 dark:text-gray-500">${fmtTime(msg.sentAt)}</span>
+          ${mine?'<span class="text-xs text-gray-400 dark:text-gray-500 ml-0.5">✓✓</span>':''}
+        </div>
+      </div>
+    </div>`;
+  container.appendChild(wrap);
+}
+
+window.delMsg=async function(id){
+  if(!confirm('Delete this message for everyone?')) return;
+  try{ await deleteDoc(doc(db,'rooms',roomId,'messages',id)); toast('Deleted'); }
+  catch(e){ toast('Could not delete: '+e.message); }
+};
+
+/* ══ SEND ══ */
+async function sendMsg(plain){
+  if(!plain||!roomId) return;
+  const {iv,ciphertext}=await encrypt(plain);
+  await addDoc(collection(db,'rooms',roomId,'messages'),{
+    senderName:myName, iv, ciphertext, sentAt:serverTimestamp()
+  });
+}
+$('btn-send').addEventListener('click',()=>{
+  const v=$('msg-input').value.trim();
+  if(!v)return;$('msg-input').value='';sendMsg(v);
+});
+$('msg-input').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('btn-send').click();}
+});
+
+/* ══ TICKER ══ */
+$('ticker-close').addEventListener('click',()=>$('news-ticker').classList.add('hidden'));
+
+/* ══ LIGHTBOX ══ */
+window.openLB=function(enc){
+  const src=decodeURIComponent(enc);
+  $('lb-img').src=src;$('lb-dl').href=src;$('lb-dl').download='cipherchat.jpg';
+  $('lightbox').classList.remove('hidden');
+};
+$('lb-close').addEventListener('click',()=>$('lightbox').classList.add('hidden'));
+$('lightbox').addEventListener('click',e=>{if(e.target===$('lightbox'))$('lightbox').classList.add('hidden');});
+
+/* ══ EMOJI ══ */
+const EMOJIS=['😀','😂','😍','🥰','😎','😭','😅','🤔','👍','👎','❤️','🔥','🎉','✅','😮','🙏','💯','🤣','😊','😢','🤩','😡','🥳','😴','👀','💪','🤯','🫡','🫶','✨','😇','🤝','🙌','🎵','🌙','⭐','🚀','🤑','😬','🫠'];
+const ep=$('emoji-picker');
+EMOJIS.forEach(em=>{
+  const b=document.createElement('button');
+  b.textContent=em;b.className='text-xl hover:scale-125 transition-transform';
+  b.addEventListener('click',()=>{$('msg-input').value+=em;ep.classList.add('hidden');$('msg-input').focus();});
+  ep.appendChild(b);
+});
+$('btn-emoji').addEventListener('click',e=>{e.stopPropagation();ep.classList.toggle('hidden');});
+document.addEventListener('click',()=>ep.classList.add('hidden'));
+
+/* ══ FILE ATTACH ══ */
 function compressImage(file,maxW=900,q=0.75){
   return new Promise((res,rej)=>{
     const img=new Image(),url=URL.createObjectURL(file);
@@ -264,313 +506,61 @@ function compressImage(file,maxW=900,q=0.75){
   });
 }
 function fileToBase64(f){
-  return new Promise((res,rej)=>{
-    const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f);
-  });
+  return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f);});
 }
-
-/* ══════════════════════════════════════
-   ENTER CHAT
-══════════════════════════════════════ */
-$('btn-enter').addEventListener('click', enterChat);
-$('inp-code').addEventListener('keydown', e=>{ if(e.key==='Enter') enterChat(); });
-
-async function enterChat(){
-  const name = $('inp-name').value.trim();
-  const code = $('inp-code').value.trim();
-  if(!name){ showErr('Enter your name.'); return; }
-
-  if(code !== ACCESS_CODE){
-    // Shake the card
-    const card = $('lock-screen').querySelector('.bg-white, .dark\\:bg-gray-800') ||
-                 $('lock-screen').children[0];
-    card.classList.add('shake');
-    setTimeout(()=>card.classList.remove('shake'),500);
-    $('inp-code').value='';
-    showErr('❌ Wrong code. Access denied.');
-    return;
-  }
-
-  myName    = name;
-  roomId    = await sha256hex(ACCESS_CODE);
-  cryptoKey = await deriveKey(ACCESS_CODE, roomId);
-
-  $('lock-screen').classList.add('hidden');
-  $('chat-screen').classList.remove('hidden');
-  $('room-label').textContent = `Secure Room · ${name}`;
-
-  // Ask for notification permission
-  if('Notification' in window && Notification.permission === 'default'){
-    Notification.requestPermission();
-  }
-
-  subscribeMessages();
-}
-function showErr(msg){ $('lock-error').textContent=msg; $('lock-error').classList.remove('hidden'); }
-
-/* ══════════════════════════════════════
-   NOTIFICATIONS
-   — fires for EVERY new incoming message
-   — title says "🚨 Breaking News" only when
-     the message starts with 🚨 or [BREAKING]
-══════════════════════════════════════ */
-$('btn-notif').addEventListener('click', async()=>{
-  if(!('Notification' in window)){ toast('Notifications not supported in this browser'); return; }
-  const p = await Notification.requestPermission();
-  if(p==='granted') toast('🔔 Notifications enabled!','success');
-  else toast('Notifications blocked — please allow in browser settings');
-});
-
-function fireNotification(senderName, plainText, msgId){
-  if(!('Notification' in window) || Notification.permission!=='granted') return;
-
-  const isBreaking = plainText.startsWith('🚨') ||
-                     plainText.toUpperCase().startsWith('[BREAKING]');
-
-  const title = isBreaking
-    ? '🚨 Breaking News — CipherChat'
-    : `💬 New message from ${senderName}`;
-
-  // For breaking news show the text; for normal messages show generic hint
-  // (don't expose content to OS notification centre for privacy)
-  const body = isBreaking
-    ? plainText.replace(/^🚨\s*/,'').replace(/^\[BREAKING\]\s*/i,'').slice(0,120)
-    : 'Open CipherChat to read the message.';
-
-  const n = new Notification(title, {
-    body,
-    tag   : 'cc-' + msgId,
-    icon  : 'data:image/svg+xml,' + encodeURIComponent(
-              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
-              +'<rect width="100" height="100" rx="20" fill="#008069"/>'
-              +'<text y=".9em" font-size="72" x="12">🔐</text></svg>'),
-    requireInteraction: isBreaking   // breaking stays until dismissed
-  });
-
-  // Clicking the notification focuses/opens the tab → shows lock screen
-  n.onclick = ()=>{
-    window.focus();
-    // If already unlocked stay in chat; if locked the lock screen is already showing
-    n.close();
-  };
-}
-
-/* ══════════════════════════════════════
-   SUBSCRIBE & RENDER MESSAGES
-══════════════════════════════════════ */
-function subscribeMessages(){
-  if(unsub) unsub();
-  const q = query(
-    collection(db,'rooms',roomId,'messages'),
-    orderBy('sentAt','asc')
-  );
-  unsub = onSnapshot(q, async snap=>{
-    const container = $('messages');
-    const atBottom  = container.scrollHeight - container.scrollTop - container.clientHeight < 140;
-    container.innerHTML = '';
-
-    let latestBreakingText = null;
-
-    for(const d of snap.docs){
-      const msg  = d.data();
-      const mine = msg.senderName === myName;
-      await renderMsg(container, d.id, msg, mine);
-
-      // Notify for NEW messages from OTHER people
-      if(!mine && !seenIds.has(d.id)){
-        const plain = await decrypt(msg.iv, msg.ciphertext);
-        // Skip media payloads
-        if(!plain.startsWith('data:')){
-          fireNotification(msg.senderName, plain, d.id);
-          if(plain.startsWith('🚨') || plain.toUpperCase().startsWith('[BREAKING]')){
-            latestBreakingText = plain;
-          }
-        }
-      }
-      seenIds.add(d.id);
-    }
-
-    // Breaking ticker
-    if(latestBreakingText){
-      const clean = latestBreakingText.replace(/^🚨\s*/,'').replace(/^\[BREAKING\]\s*/i,'');
-      $('ticker-text').textContent = clean;
-      $('news-ticker').classList.remove('hidden');
-    }
-
-    if(atBottom) container.scrollTop = container.scrollHeight;
-  });
-}
-
-async function renderMsg(container, id, msg, mine){
-  const plain = await decrypt(msg.iv, msg.ciphertext);
-  const isBreaking = !plain.startsWith('data:') &&
-    (plain.startsWith('🚨') || plain.toUpperCase().startsWith('[BREAKING]'));
-
-  let content = '';
-  if(plain.startsWith('data:image/')){
-    const enc=encodeURIComponent(plain);
-    content=`<img src="${plain}" class="max-w-xs rounded-lg cursor-pointer hover:opacity-90" onclick="openLB('${enc}')" loading="lazy"/>`;
-  } else if(plain.startsWith('data:video/')){
-    content=`<video controls class="max-w-xs rounded-lg"><source src="${plain}"/></video>`;
-  } else if(plain.startsWith('data:audio/')){
-    content=`<audio controls class="w-48 mt-1"><source src="${plain}"/></audio>`;
-  } else {
-    const display = plain.replace(/^🚨\s*/,'').replace(/^\[BREAKING\]\s*/i,'');
-    content=`<span class="break-words whitespace-pre-wrap${isBreaking?' font-semibold text-red-600 dark:text-red-400':''}">${isBreaking?'🚨 ':''}${esc(display)}</span>`;
-  }
-
-  // Delete button — ONLY on sender's own messages, hidden until hover
-  const delBtn = mine
-    ? `<button class="del-btn absolute -top-2 -right-2 bg-red-500 hover:bg-red-600 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center shadow"
-         onclick="delMsg('${id}')" title="Delete my message">✕</button>`
-    : '';
-
-  const wrap = document.createElement('div');
-  wrap.className = `flex ${mine?'justify-end':'justify-start'} mb-1 msg-anim`;
-  wrap.dataset.id = id;
-
-  wrap.innerHTML = `
-    <div class="relative ${mine?'my-bubble':''} max-w-[72%]">
-      ${delBtn}
-      <div class="rounded-2xl px-3 py-2 shadow-sm
-        ${mine ? 'bubble-out rounded-br-sm' : 'bubble-in rounded-bl-sm'}
-        ${isBreaking ? 'ring-2 ring-red-400' : ''}">
-        ${!mine ? `<div class="text-xs font-semibold text-[#008069] mb-0.5">${esc(msg.senderName)}</div>` : ''}
-        ${content}
-        <div class="flex items-center justify-end gap-1 mt-0.5">
-          <span class="text-xs text-gray-400 dark:text-gray-500">${fmtTime(msg.sentAt)}</span>
-          ${mine ? '<span class="text-xs text-gray-400 dark:text-gray-500 ml-0.5">✓✓</span>' : ''}
-        </div>
-      </div>
-    </div>`;
-  container.appendChild(wrap);
-}
-
-/* Delete only the sender's own message */
-window.delMsg = async function(id){
-  if(!confirm('Delete this message for everyone?')) return;
-  try{
-    await deleteDoc(doc(db,'rooms',roomId,'messages',id));
-    toast('Message deleted');
-  }catch(e){ toast('Could not delete: '+e.message); }
-};
-
-/* ══════════════════════════════════════
-   SEND
-══════════════════════════════════════ */
-async function sendMsg(plain){
-  if(!plain || !roomId) return;
-  const {iv,ciphertext} = await encrypt(plain);
-  await addDoc(collection(db,'rooms',roomId,'messages'),{
-    senderName : myName,
-    iv, ciphertext,
-    sentAt     : serverTimestamp()
-  });
-}
-
-$('btn-send').addEventListener('click',()=>{
-  const v=$('msg-input').value.trim();
-  if(!v) return; $('msg-input').value=''; sendMsg(v);
-});
-$('msg-input').addEventListener('keydown', e=>{
-  if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); $('btn-send').click(); }
-});
-
-/* ══════════════════════════════════════
-   TICKER CLOSE
-══════════════════════════════════════ */
-$('ticker-close').addEventListener('click',()=>$('news-ticker').classList.add('hidden'));
-
-/* ══════════════════════════════════════
-   LIGHTBOX
-══════════════════════════════════════ */
-window.openLB = function(enc){
-  const src=decodeURIComponent(enc);
-  $('lb-img').src=src; $('lb-dl').href=src; $('lb-dl').download='cipherchat.jpg';
-  $('lightbox').classList.remove('hidden');
-};
-$('lb-close').addEventListener('click',()=>$('lightbox').classList.add('hidden'));
-$('lightbox').addEventListener('click',e=>{ if(e.target===$('lightbox')) $('lightbox').classList.add('hidden'); });
-
-/* ══════════════════════════════════════
-   EMOJI PICKER
-══════════════════════════════════════ */
-const EMOJIS=['😀','😂','😍','🥰','😎','😭','😅','🤔','👍','👎','❤️','🔥','🎉','✅','😮','🙏','💯','🤣','😊','😢','🤩','😡','🥳','😴','👀','💪','🤯','🫡','🫶','✨','😇','🤝','🙌','🎵','🌙','⭐','🚀','🤑','😬','🫠'];
-const ep=$('emoji-picker');
-EMOJIS.forEach(em=>{
-  const b=document.createElement('button');
-  b.textContent=em; b.className='text-xl hover:scale-125 transition-transform';
-  b.addEventListener('click',()=>{ $('msg-input').value+=em; ep.classList.add('hidden'); $('msg-input').focus(); });
-  ep.appendChild(b);
-});
-$('btn-emoji').addEventListener('click',e=>{ e.stopPropagation(); ep.classList.toggle('hidden'); });
-document.addEventListener('click',()=>ep.classList.add('hidden'));
-
-/* ══════════════════════════════════════
-   FILE ATTACH
-══════════════════════════════════════ */
 $('btn-attach').addEventListener('click',()=>$('file-input').click());
-$('file-input').addEventListener('change', async e=>{
-  const file=e.target.files[0]; e.target.value='';
-  if(!file) return;
-  toast('Encrypting…');
+$('file-input').addEventListener('change',async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(!file)return;toast('Encrypting…');
   try{
-    let data;
-    if(file.type.startsWith('image/')){
-      data=await compressImage(file);
-    } else {
-      if(file.size>900*1024){ toast('File too large (max ~900 KB)'); return; }
-      data=await fileToBase64(file);
-    }
-    await sendMsg(data); toast('Sent ✓');
-  }catch(err){ toast('Failed: '+err.message); }
+    const data=file.type.startsWith('image/')?await compressImage(file):await(async()=>{
+      if(file.size>900*1024){toast('File too large (max ~900KB)');throw new Error('big');}
+      return fileToBase64(file);
+    })();
+    await sendMsg(data);toast('Sent ✓');
+  }catch(e){if(e.message!=='big')toast('Failed: '+e.message);}
 });
 
-/* ══════════════════════════════════════
-   VOICE RECORDER
-══════════════════════════════════════ */
-$('btn-voice').addEventListener('click', async()=>{
-  if(mediaRec && mediaRec.state==='recording'){ mediaRec.stop(); return; }
+/* ══ VOICE ══ */
+$('btn-voice').addEventListener('click',async()=>{
+  if(mediaRec&&mediaRec.state==='recording'){mediaRec.stop();return;}
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-    recChunks=[]; recSecs=0;
+    recChunks=[];recSecs=0;
     mediaRec=new MediaRecorder(stream);
     mediaRec.ondataavailable=e=>recChunks.push(e.data);
     mediaRec.onstop=async()=>{
-      clearInterval(recInt); $('rec-bar').classList.add('hidden');
-      $('btn-voice').innerHTML=micSvg(); stream.getTracks().forEach(t=>t.stop());
+      clearInterval(recInt);$('rec-bar').classList.add('hidden');
+      $('btn-voice').innerHTML=micSvg();stream.getTracks().forEach(t=>t.stop());
       const blob=new Blob(recChunks,{type:'audio/webm'});
-      if(blob.size>900*1024){ toast('Voice note too large'); return; }
-      toast('Sending…'); await sendMsg(await fileToBase64(blob)); toast('Voice note sent ✓');
+      if(blob.size>900*1024){toast('Voice note too large');return;}
+      toast('Sending…');await sendMsg(await fileToBase64(blob));toast('Voice note sent ✓');
     };
     mediaRec.start();
-    $('rec-bar').classList.remove('hidden'); $('rec-timer').textContent='0:00';
+    $('rec-bar').classList.remove('hidden');$('rec-timer').textContent='0:00';
     $('btn-voice').innerHTML='<span class="text-red-500 font-bold">■</span>';
-    recInt=setInterval(()=>{ recSecs++; $('rec-timer').textContent=`${Math.floor(recSecs/60)}:${String(recSecs%60).padStart(2,'0')}`; },1000);
-  }catch{ toast('Microphone access denied'); }
+    recInt=setInterval(()=>{recSecs++;$('rec-timer').textContent=`${Math.floor(recSecs/60)}:${String(recSecs%60).padStart(2,'0')}`;},1000);
+  }catch{toast('Microphone access denied');}
 });
 $('btn-cancel-rec').addEventListener('click',()=>{
   if(mediaRec&&mediaRec.state==='recording'){
-    mediaRec.ondataavailable=null; mediaRec.onstop=null; mediaRec.stop();
-    clearInterval(recInt); $('rec-bar').classList.add('hidden');
-    $('btn-voice').innerHTML=micSvg(); toast('Recording cancelled');
+    mediaRec.ondataavailable=null;mediaRec.onstop=null;mediaRec.stop();
+    clearInterval(recInt);$('rec-bar').classList.add('hidden');
+    $('btn-voice').innerHTML=micSvg();toast('Cancelled');
   }
 });
-function micSvg(){ return `<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>`; }
+function micSvg(){return`<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>`;}
 
-/* ══════════════════════════════════════
-   THEME + LOCK
-══════════════════════════════════════ */
+/* ══ THEME / LOCK ══ */
 $('btn-theme').addEventListener('click',()=>document.documentElement.classList.toggle('dark'));
 $('btn-lock').addEventListener('click',()=>{
-  if(unsub) unsub(); unsub=null;
-  cryptoKey=null; roomId=''; myName='';
-  $('inp-code').value=''; $('inp-name').value='';
+  if(unsub){unsub();unsub=null;}
+  cryptoKey=null;roomId='';myName='';
+  $('inp-code').value='';$('inp-name').value='';
   $('lock-error').classList.add('hidden');
   $('messages').innerHTML='';
   $('news-ticker').classList.add('hidden');
-  $('chat-screen').classList.add('hidden');
-  $('lock-screen').classList.remove('hidden');
+  showScreen('lock-screen');
 });
 </script>
 </body>
