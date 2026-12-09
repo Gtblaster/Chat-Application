@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CipherChat – E2EE Messenger</title>
+
+<!-- Tailwind CSS CDN -->
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        colors: {
+          teal: { DEFAULT: '#008069', dark: '#005c4b', light: '#d9fdd3' },
+          chat: { bg: '#efeae2', dark: '#0b141a' }
+        }
+      }
+    }
+  }
+</script>
+
+<!-- Lucide Icons CDN -->
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+<!-- Firebase v11 -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {
+  getAuth, onAuthStateChanged, signInWithEmailAndPassword,
+  createUserWithEmailAndPassword, signInWithPopup, GoogleAuthProvider,
+  signInAnonymously, updateProfile, signOut
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import {
+  getFirestore, doc, setDoc, getDoc, getDocs, collection,
+  query, where, orderBy, onSnapshot, addDoc, updateDoc,
+  serverTimestamp, Timestamp, limit
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+/* ══════════════════════════════════════════════
+   FIREBASE CONFIG  ← Replace with your project
+   ══════════════════════════════════════════════ */
+const firebaseConfig = {
+  apiKey: "AIzaSyDEMO_REPLACE_WITH_YOUR_KEY",
+  authDomain: "cipherchat-demo.firebaseapp.com",
+  projectId: "cipherchat-demo",
+  storageBucket: "cipherchat-demo.appspot.com",
+  messagingSenderId: "000000000000",
+  appId: "1:000000000000:web:0000000000000000"
+};
+
+const app  = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db   = getFirestore(app);
+
+/* ══════════════════════════════════════════════
+   STATE
+   ══════════════════════════════════════════════ */
+let currentUser     = null;
+let currentUsername = null;
+let activeChatId    = null;
+let activePeerUid   = null;
+let activePeerName  = null;
+let chatUnsubscribe = null;
+let convoUnsubscribe= null;
+let mediaRecorder   = null;
+let recordingChunks = [];
+let recordingTimer  = null;
+let recordingSecs   = 0;
+let ciphertextMode  = false;
+let customPassphrase= null;   // per-chat custom passphrase
+let cryptoKeyCache  = {};     // chatId → CryptoKey
+
+/* ══════════════════════════════════════════════
+   HELPERS – DOM
+   ══════════════════════════════════════════════ */
+const $  = id => document.getElementById(id);
+const qs = s  => document.querySelector(s);
+
+function show(id){ $(id).classList.remove('hidden'); }
+function hide(id){ $(id).classList.add('hidden'); }
+
+function toast(msg, type='info'){
+  const t = document.createElement('div');
+  const colors = { info:'bg-gray-800', success:'bg-green-700', error:'bg-red-700', warn:'bg-yellow-600' };
+  t.className = `fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-xl shadow-lg text-white text-sm font-medium transition-all ${colors[type]||colors.info}`;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(()=>{ t.style.opacity='0'; setTimeout(()=>t.remove(),400); }, 3000);
+}
+
+/* ══════════════════════════════════════════════
+   HELPERS – CRYPTO
+   ══════════════════════════════════════════════ */
+async function deriveKey(chatId, passphrase=null){
+  const cacheKey = chatId + (passphrase||'');
+  if(cryptoKeyCache[cacheKey]) return cryptoKeyCache[cacheKey];
+
+  const secret   = passphrase ? passphrase : chatId;
+  const enc      = new TextEncoder();
+  const keyMat   = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
+  const salt     = enc.encode('cipherchat-salt-' + chatId);
+  const key      = await crypto.subtle.deriveKey(
+    { name:'PBKDF2', salt, iterations:100000, hash:'SHA-256' },
+    keyMat,
+    { name:'AES-GCM', length:256 },
+    true,
+    ['encrypt','decrypt']
+  );
+  cryptoKeyCache[cacheKey] = key;
+  return key;
+}
+
+async function encrypt(chatId, plaintext){
+  const key = await deriveKey(chatId, customPassphrase);
+  const iv  = crypto.getRandomValues(new Uint8Array(12));
+  const enc = new TextEncoder();
+  const ct  = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, key, enc.encode(plaintext));
+  return {
+    iv         : btoa(String.fromCharCode(...iv)),
+    ciphertext : btoa(String.fromCharCode(...new Uint8Array(ct)))
+  };
+}
+
+async function decrypt(chatId, ivB64, ctB64){
+  try {
+    const key = await deriveKey(chatId, customPassphrase);
+    const iv  = Uint8Array.from(atob(ivB64), c=>c.charCodeAt(0));
+    const ct  = Uint8Array.from(atob(ctB64), c=>c.charCodeAt(0));
+    const pt  = await crypto.subtle.decrypt({ name:'AES-GCM', iv }, key, ct);
+    return new TextDecoder().decode(pt);
+  } catch(e){
+    return '[decryption failed – key mismatch?]';
+  }
+}
+
+async function keyFingerprint(chatId, passphrase=null){
+  const key    = await deriveKey(chatId, passphrase);
+  const raw    = await crypto.subtle.exportKey('raw', key);
+  const hash   = await crypto.subtle.digest('SHA-256', raw);
+  return Array.from(new Uint8Array(hash)).map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+/* ══════════════════════════════════════════════
+   HELPERS – IMAGE COMPRESSION
+   ══════════════════════════════════════════════ */
+function compressImage(file, maxW=800, quality=0.7){
+  return new Promise((resolve,reject)=>{
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = ()=>{
+      const scale = Math.min(1, maxW/img.width);
+      const canvas= document.createElement('canvas');
+      canvas.width = img.width*scale; canvas.height = img.height*scale;
+      canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+function fileToBase64(file){
+  return new Promise((resolve,reject)=>{
+    const r = new FileReader();
+    r.onload  = ()=>resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+/* ══════════════════════════════════════════════
+   HELPERS – USERNAME
+   ══════════════════════════════════════════════ */
+async function usernameAvailable(handle){
+  const snap = await getDoc(doc(db,'usernames',handle));
+  return !snap.exists();
+}
+
+async function saveUser(uid, username, displayName, email=''){
+  await setDoc(doc(db,'users',uid),{ uid, username, displayName, email, createdAt:serverTimestamp() }, {merge:true});
+  await setDoc(doc(db,'usernames',username),{ uid });
+}
+
+async function fetchUserByUsername(handle){
+  const snap = await getDoc(doc(db,'usernames',handle));
+  if(!snap.exists()) return null;
+  const userSnap = await getDoc(doc(db,'users',snap.data().uid));
+  return userSnap.exists() ? userSnap.data() : null;
+}
+
+function buildChatId(uidA, uidB){
+  return [uidA,uidB].sort().join('__');
+}
+
+/* ══════════════════════════════════════════════
+   AUTH FLOW
+   ══════════════════════════════════════════════ */
+async function handleSignIn(){
+  const email = $('si-email').value.trim();
+  const pass  = $('si-pass').value;
+  if(!email||!pass){ toast('Enter email and password','warn'); return; }
+  try {
+    await signInWithEmailAndPassword(auth, email, pass);
+  } catch(e){ toast(e.message,'error'); }
+}
+
+async function handleRegister(){
+  const email    = $('reg-email').value.trim();
+  const pass     = $('reg-pass').value;
+  const handle   = $('reg-username').value.trim().toLowerCase();
+  const dispName = $('reg-dispname').value.trim();
+
+  if(!email||!pass||!handle||!dispName){ toast('All fields required','warn'); return; }
+  if(!/^[a-z0-9_]{3,24}$/.test(handle)){ toast('@username: 3-24 chars, lowercase, numbers, underscores only','warn'); return; }
+
+  const avail = await usernameAvailable(handle);
+  if(!avail){ toast('@'+handle+' is already taken','error'); return; }
+
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, pass);
+    await updateProfile(cred.user, { displayName: dispName });
+    await saveUser(cred.user.uid, handle, dispName, email);
+    toast('Account created!','success');
+  } catch(e){ toast(e.message,'error'); }
+}
+
+async function handleGoogle(){
+  const provider = new GoogleAuthProvider();
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    const user = cred.user;
+    const snap = await getDoc(doc(db,'users',user.uid));
+    if(!snap.exists()){
+      const base   = (user.displayName||'user').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,16)||'user';
+      let handle   = base;
+      let attempt  = 0;
+      while(!(await usernameAvailable(handle))){ handle=base+(++attempt); }
+      await saveUser(user.uid, handle, user.displayName||'User', user.email||'');
+    }
+  } catch(e){ toast(e.message,'error'); }
+}
+
+async function handleDemo(){
+  try {
+    const cred = await signInAnonymously(auth);
+    const user = cred.user;
+    const snap = await getDoc(doc(db,'users',user.uid));
+    if(!snap.exists()){
+      const handle = 'guest_'+user.uid.slice(0,8);
+      await saveUser(user.uid, handle, 'Demo User '+user.uid.slice(0,4), '');
+    }
+  } catch(e){ toast(e.message,'error'); }
+}
+
+function handleSignOut(){
+  chatUnsubscribe&&chatUnsubscribe();
+  convoUnsubscribe&&convoUnsubscribe();
+  signOut(auth);
+}
+
+/* ══════════════════════════════════════════════
+   APP BOOT – after auth state
+   ══════════════════════════════════════════════ */
+onAuthStateChanged(auth, async user=>{
+  if(user){
+    currentUser = user;
+    const snap  = await getDoc(doc(db,'users',user.uid));
+    currentUsername = snap.exists() ? snap.data().username : user.uid.slice(0,8);
+    hide('auth-view'); show('app-view');
+    $('sidebar-username').textContent = '@'+currentUsername;
+    $('sidebar-dispname').textContent  = user.displayName||'User';
+    initials($('sidebar-avatar'), user.displayName||currentUsername);
+    loadConversations();
+  } else {
+    currentUser = null; currentUsername = null;
+    hide('app-view'); show('auth-view');
+  }
+});
+
+function initials(el, name){
+  el.textContent = (name||'?').split(' ').map(w=>w[0]||'').join('').toUpperCase().slice(0,2);
+}
+
+/* ══════════════════════════════════════════════
+   CONVERSATIONS LIST
+   ══════════════════════════════════════════════ */
+function loadConversations(){
+  if(convoUnsubscribe) convoUnsubscribe();
+  const q = query(
+    collection(db,'conversations'),
+    where('participants','array-contains', currentUser.uid),
+    orderBy('lastAt','desc')
+  );
+  convoUnsubscribe = onSnapshot(q, async snap=>{
+    const list = $('convo-list');
+    list.innerHTML='';
+    if(snap.empty){
+      list.innerHTML='<p class="text-xs text-center text-gray-400 mt-6 px-4">No active chats yet.<br/>Search for a @username to start.</p>';
+      return;
+    }
+    for(const d of snap.docs){
+      const data = d.data();
+      const peerUid = data.participants.find(u=>u!==currentUser.uid);
+      const peerSnap= await getDoc(doc(db,'users',peerUid));
+      const peer    = peerSnap.exists() ? peerSnap.data() : { displayName:'Unknown', username:'unknown' };
+
+      let preview = '…';
+      if(data.lastIv && data.lastCt){
+        try { preview = await decrypt(d.id, data.lastIv, data.lastCt); }
+        catch{ preview = '🔒 Encrypted'; }
+        if(preview.startsWith('data:')) preview = '📎 Media';
+      }
+
+      const item = document.createElement('div');
+      item.className='convo-item flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800 transition rounded-lg mx-2';
+      item.dataset.chatId  = d.id;
+      item.dataset.peerUid = peerUid;
+      item.dataset.peerName= peer.displayName;
+      item.dataset.peerUser= peer.username;
+      item.innerHTML=`
+        <div class="w-11 h-11 rounded-full bg-teal flex items-center justify-center text-white font-bold flex-shrink-0 text-sm">
+          ${(peer.displayName||'?').split(' ').map(w=>w[0]||'').join('').toUpperCase().slice(0,2)}
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="flex justify-between items-baseline">
+            <span class="font-semibold text-sm text-gray-800 dark:text-gray-100 truncate">${esc(peer.displayName)}</span>
+            <span class="text-xs text-gray-400 ml-1 flex-shrink-0">${formatTime(data.lastAt)}</span>
+          </div>
+          <span class="text-xs text-gray-500 dark:text-gray-400 truncate block">${esc(preview.slice(0,50))}</span>
+        </div>`;
+      item.addEventListener('click',()=>openChat(d.id, peerUid, peer.displayName, peer.username));
+      if(d.id===activeChatId) item.classList.add('bg-gray-100','dark:bg-gray-800');
+      list.appendChild(item);
+    }
+  });
+}
+
+function formatTime(ts){
+  if(!ts) return '';
+  const d = ts.toDate ? ts.toDate() : new Date(ts);
+  const now = new Date();
+  if(d.toDateString()===now.toDateString()) return d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  return d.toLocaleDateString([],{month:'short',day:'numeric'});
+}
+
+function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+/* ══════════════════════════════════════════════
+   OPEN CHAT
+   ══════════════════════════════════════════════ */
+async function openChat(chatId, peerUid, peerName, peerUsername){
+  activeChatId   = chatId;
+  activePeerUid  = peerUid;
+  activePeerName = peerName;
+  customPassphrase = null;
+  ciphertextMode   = false;
+
+  // Update header
+  $('chat-peer-name').textContent = peerName;
+  $('chat-peer-user').textContent = '@'+peerUsername;
+  initials($('chat-peer-avatar'), peerName);
+  $('btn-ciphertext').textContent = '🔍 View Ciphertext';
+  hide('chat-placeholder'); show('chat-window');
+
+  // Mobile: hide sidebar
+  if(window.innerWidth < 768){
+    $('sidebar').classList.add('hidden');
+    $('chat-panel').classList.remove('hidden');
+  }
+
+  // Highlight active convo
+  document.querySelectorAll('.convo-item').forEach(el=>{
+    el.classList.toggle('bg-teal-50', el.dataset.chatId===chatId);
+    el.classList.toggle('dark:bg-gray-700', el.dataset.chatId===chatId);
+  });
+
+  // Load messages
+  if(chatUnsubscribe) chatUnsubscribe();
+  const messagesQ = query(
+    collection(db,'conversations',chatId,'messages'),
+    orderBy('sentAt','asc')
+  );
+  chatUnsubscribe = onSnapshot(messagesQ, async snap=>{
+    const container = $('messages-container');
+    const wasBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
+    container.innerHTML = '';
+    for(const d of snap.docs){
+      const msg = d.data();
+      const mine= msg.senderUid === currentUser.uid;
+      await renderMessage(container, d.id, msg, mine);
+    }
+    if(wasBottom || snap.docChanges().some(c=>c.type==='added' && c.doc.data().senderUid===currentUser.uid)){
+      container.scrollTop = container.scrollHeight;
+    }
+    // Mark delivered
+    for(const d of snap.docChanges()){
+      if(d.type==='added' && d.doc.data().senderUid!==currentUser.uid && d.doc.data().status==='sent'){
+        await updateDoc(doc(db,'conversations',chatId,'messages',d.doc.id),{ status:'delivered' });
+      }
+    }
+  });
+}
+
+async function renderMessage(container, msgId, msg, mine){
+  let content = '';
+  let rawPayload = `IV: ${msg.iv||''}\n\nCIPHERTEXT: ${msg.ciphertext||''}`;
+
+  if(ciphertextMode){
+    content = `<pre class="text-xs break-all whitespace-pre-wrap font-mono text-yellow-300">${esc(rawPayload)}</pre>`;
+  } else {
+    let plain = '';
+    try { plain = await decrypt(activeChatId, msg.iv, msg.ciphertext); }
+    catch{ plain='[decryption error]'; }
+
+    if(plain.startsWith('data:image/')){
+      content = `<img src="${plain}" class="max-w-xs rounded-lg cursor-pointer hover:opacity-90 lightbox-img" onclick="openLightbox('${encodeURIComponent(plain)}')" loading="lazy" />`;
+    } else if(plain.startsWith('data:video/')){
+      content = `<video controls class="max-w-xs rounded-lg"><source src="${plain}" /></video>`;
+    } else if(plain.startsWith('data:audio/')){
+      content = `<audio controls class="w-48"><source src="${plain}" /></audio>`;
+    } else {
+      content = `<span class="break-words">${esc(plain)}</span>`;
+    }
+  }
+
+  const ticks = msg.status==='delivered'||msg.status==='read' ? '✓✓' : '✓';
+  const tickColor = msg.status==='read' ? 'text-blue-400' : 'text-gray-400';
+  const time = msg.sentAt ? formatTime(msg.sentAt) : '';
+
+  const bubble = document.createElement('div');
+  bubble.className = `flex ${mine?'justify-end':'justify-start'} mb-1 group`;
+  bubble.dataset.msgId = msgId;
+  bubble.innerHTML = `
+    <div class="max-w-[70%] rounded-xl px-3 py-2 shadow-sm
+      ${mine
+        ? 'bg-teal-light dark:bg-teal-dark text-gray-800 dark:text-gray-100 rounded-br-sm'
+        : 'bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 rounded-bl-sm'}">
+      ${content}
+      <div class="flex items-center justify-end gap-1 mt-1">
+        <span class="text-xs text-gray-400">${time}</span>
+        ${mine?`<span class="text-xs ${tickColor}">${ticks}</span>`:''}
+      </div>
+    </div>`;
+  container.appendChild(bubble);
+}
+
+/* ══════════════════════════════════════════════
+   SEND MESSAGE
+   ══════════════════════════════════════════════ */
+async function sendMessage(plaintext){
+  if(!activeChatId||!plaintext) return;
+  const { iv, ciphertext } = await encrypt(activeChatId, plaintext);
+  const msgRef = await addDoc(collection(db,'conversations',activeChatId,'messages'),{
+    senderUid : currentUser.uid,
+    iv, ciphertext,
+    sentAt    : serverTimestamp(),
+    status    : 'sent'
+  });
+  // Update conversation meta
+  await setDoc(doc(db,'conversations',activeChatId),{
+    participants: [currentUser.uid, activePeerUid],
+    lastAt      : serverTimestamp(),
+    lastIv      : iv,
+    lastCt      : ciphertext
+  }, {merge:true});
+}
+
+$('send-btn').addEventListener('click', async()=>{
+  const input = $('msg-input');
+  const text  = input.value.trim();
+  if(!text||!activeChatId) return;
+  input.value='';
+  await sendMessage(text);
+});
+
+$('msg-input').addEventListener('keydown', e=>{
+  if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); $('send-btn').click(); }
+});
+
+/* ══════════════════════════════════════════════
+   NEW CHAT SEARCH
+   ══════════════════════════════════════════════ */
+$('new-chat-btn').addEventListener('click',()=>{ show('search-modal'); $('search-input').focus(); });
+$('search-modal-close').addEventListener('click',()=>hide('search-modal'));
+
+$('search-input').addEventListener('input', async()=>{
+  const q = $('search-input').value.trim().toLowerCase().replace(/^@/,'');
+  const res = $('search-results');
+  if(q.length<2){ res.innerHTML='<p class="text-xs text-gray-400 text-center py-4">Type a @username to search</p>'; return; }
+  res.innerHTML='<p class="text-xs text-gray-400 text-center py-4">Searching…</p>';
+  const user = await fetchUserByUsername(q);
+  if(!user || user.uid===currentUser.uid){
+    res.innerHTML='<p class="text-xs text-gray-400 text-center py-4">No user found with that handle.</p>';
+    return;
+  }
+  res.innerHTML=`
+    <div class="flex items-center gap-3 p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer" id="search-result-item">
+      <div class="w-10 h-10 rounded-full bg-teal flex items-center justify-center text-white font-bold text-sm">
+        ${(user.displayName||'?').split(' ').map(w=>w[0]||'').join('').toUpperCase().slice(0,2)}
+      </div>
+      <div>
+        <div class="font-semibold text-sm text-gray-800 dark:text-gray-100">${esc(user.displayName)}</div>
+        <div class="text-xs text-gray-500">@${esc(user.username)}</div>
+      </div>
+    </div>`;
+  $('search-result-item').addEventListener('click',()=>{
+    const chatId = buildChatId(currentUser.uid, user.uid);
+    hide('search-modal');
+    openChat(chatId, user.uid, user.displayName, user.username);
+  });
+});
+
+/* ══════════════════════════════════════════════
+   EMOJI PICKER
+   ══════════════════════════════════════════════ */
+const EMOJIS = ['😀','😂','😍','🥰','😎','😭','😅','🤔','👍','👎','❤️','🔥','🎉','✅','😮','🙏','💯','🤣','😊','😢','🤩','😡','🥳','😴','👀','💪','🤯','🫡','🫶','✨'];
+const emojiPicker = $('emoji-picker');
+EMOJIS.forEach(e=>{
+  const btn = document.createElement('button');
+  btn.textContent = e;
+  btn.className='text-xl hover:scale-125 transition-transform';
+  btn.addEventListener('click',()=>{
+    $('msg-input').value += e;
+    $('msg-input').focus();
+    emojiPicker.classList.add('hidden');
+  });
+  emojiPicker.appendChild(btn);
+});
+
+$('emoji-btn').addEventListener('click', e=>{
+  e.stopPropagation();
+  emojiPicker.classList.toggle('hidden');
+});
+document.addEventListener('click',()=>emojiPicker.classList.add('hidden'));
+
+/* ══════════════════════════════════════════════
+   MEDIA UPLOAD
+   ══════════════════════════════════════════════ */
+$('attach-btn').addEventListener('click',()=>$('file-input').click());
+$('file-input').addEventListener('change', async e=>{
+  const file = e.target.files[0];
+  if(!file||!activeChatId) return;
+  e.target.value='';
+
+  toast('Encrypting & sending…','info');
+  try {
+    let dataUrl;
+    if(file.type.startsWith('image/')){
+      dataUrl = await compressImage(file);
+    } else {
+      if(file.size > 900*1024){ toast('File too large (max ~900KB for video/audio)','warn'); return; }
+      dataUrl = await fileToBase64(file);
+    }
+    await sendMessage(dataUrl);
+    toast('Sent!','success');
+  } catch(err){
+    toast('Upload failed: '+err.message,'error');
+  }
+});
+
+/* ══════════════════════════════════════════════
+   VOICE RECORDER
+   ══════════════════════════════════════════════ */
+$('voice-btn').addEventListener('click', async()=>{
+  if(mediaRecorder && mediaRecorder.state==='recording'){
+    mediaRecorder.stop();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    recordingChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = e=>recordingChunks.push(e.data);
+    mediaRecorder.onstop = async()=>{
+      clearInterval(recordingTimer);
+      $('recording-indicator').classList.add('hidden');
+      $('voice-btn').innerHTML = lucide.icons['mic'].toSvg({class:'w-5 h-5'});
+      stream.getTracks().forEach(t=>t.stop());
+      const blob = new Blob(recordingChunks,{type:'audio/webm'});
+      if(blob.size > 900*1024){ toast('Voice note too large','warn'); return; }
+      toast('Sending voice note…','info');
+      const dataUrl = await fileToBase64(blob);
+      await sendMessage(dataUrl);
+      toast('Voice note sent!','success');
+    };
+    mediaRecorder.start();
+    recordingSecs = 0;
+    $('recording-timer').textContent = '0:00';
+    $('recording-indicator').classList.remove('hidden');
+    $('voice-btn').innerHTML = `<span class="w-5 h-5 flex items-center justify-center text-red-500 font-bold text-xs">■</span>`;
+    recordingTimer = setInterval(()=>{
+      recordingSecs++;
+      const m=Math.floor(recordingSecs/60), s=recordingSecs%60;
+      $('recording-timer').textContent = `${m}:${s.toString().padStart(2,'0')}`;
+    },1000);
+  } catch(err){
+    toast('Microphone access denied','error');
+  }
+});
+
+$('cancel-recording').addEventListener('click',()=>{
+  if(mediaRecorder&&mediaRecorder.state==='recording'){
+    mediaRecorder.ondataavailable=null; mediaRecorder.onstop=null;
+    mediaRecorder.stop();
+    clearInterval(recordingTimer);
+    $('recording-indicator').classList.add('hidden');
+    $('voice-btn').innerHTML = lucide.icons['mic'].toSvg({class:'w-5 h-5'});
+    toast('Recording cancelled','info');
+  }
+});
+
+/* ══════════════════════════════════════════════
+   CIPHERTEXT TOGGLE
+   ══════════════════════════════════════════════ */
+$('btn-ciphertext').addEventListener('click',()=>{
+  ciphertextMode = !ciphertextMode;
+  $('btn-ciphertext').textContent = ciphertextMode ? '🔓 View Decrypted' : '🔍 View Ciphertext';
+  // Re-render messages
+  if(activeChatId) openChat(activeChatId, activePeerUid, activePeerName, '');
+});
+
+/* ══════════════════════════════════════════════
+   KEY FINGERPRINT / CUSTOM PASSPHRASE MODAL
+   ══════════════════════════════════════════════ */
+$('btn-key-info').addEventListener('click', async()=>{
+  if(!activeChatId) return;
+  const fp = await keyFingerprint(activeChatId, customPassphrase);
+  $('key-fingerprint').textContent = fp.match(/.{1,8}/g).join(' ');
+  $('custom-pass-input').value = customPassphrase||'';
+  show('key-modal');
+});
+$('key-modal-close').addEventListener('click',()=>hide('key-modal'));
+$('apply-passphrase').addEventListener('click', async()=>{
+  const val = $('custom-pass-input').value.trim();
+  customPassphrase = val||null;
+  // Invalidate cached key for active chat
+  Object.keys(cryptoKeyCache).forEach(k=>{ if(k.startsWith(activeChatId)) delete cryptoKeyCache[k]; });
+  const fp = await keyFingerprint(activeChatId, customPassphrase);
+  $('key-fingerprint').textContent = fp.match(/.{1,8}/g).join(' ');
+  toast('Passphrase applied. Messages will re-decrypt with new key.','success');
+  hide('key-modal');
+  openChat(activeChatId, activePeerUid, activePeerName, '');
+});
+
+/* ══════════════════════════════════════════════
+   LIGHTBOX
+   ══════════════════════════════════════════════ */
+window.openLightbox = function(encodedSrc){
+  const src = decodeURIComponent(encodedSrc);
+  $('lightbox-img').src = src;
+  $('lightbox-download').href = src;
+  $('lightbox-download').download = 'cipherchat-image.jpg';
+  show('lightbox-modal');
+};
+$('lightbox-close').addEventListener('click',()=>hide('lightbox-modal'));
+$('lightbox-modal').addEventListener('click',e=>{ if(e.target===$('lightbox-modal')) hide('lightbox-modal'); });
+
+/* ══════════════════════════════════════════════
+   USERNAME COPY
+   ══════════════════════════════════════════════ */
+$('copy-username-btn').addEventListener('click',()=>{
+  navigator.clipboard.writeText('@'+currentUsername).then(()=>toast('Copied!','success'));
+});
+
+/* ══════════════════════════════════════════════
+   THEME TOGGLE
+   ══════════════════════════════════════════════ */
+$('theme-toggle').addEventListener('click',()=>{
+  document.documentElement.classList.toggle('dark');
+});
+
+/* ══════════════════════════════════════════════
+   SIGN OUT
+   ══════════════════════════════════════════════ */
+$('signout-btn').addEventListener('click', handleSignOut);
+
+/* ══════════════════════════════════════════════
+   AUTH FORM SWITCHES
+   ══════════════════════════════════════════════ */
+$('show-register').addEventListener('click',()=>{ hide('signin-panel'); show('register-panel'); });
+$('show-signin').addEventListener('click',()=>{ hide('register-panel'); show('signin-panel'); });
+$('btn-signin').addEventListener('click', handleSignIn);
+$('btn-register').addEventListener('click', handleRegister);
+$('btn-google').addEventListener('click', handleGoogle);
+$('btn-demo').addEventListener('click', handleDemo);
+$('btn-google-reg').addEventListener('click', handleGoogle);
+
+/* ══════════════════════════════════════════════
+   MOBILE BACK
+   ══════════════════════════════════════════════ */
+$('mobile-back').addEventListener('click',()=>{
+  $('sidebar').classList.remove('hidden');
+  $('chat-panel').classList.add('hidden');
+});
+
+/* ══════════════════════════════════════════════
+   CONVO SEARCH FILTER
+   ══════════════════════════════════════════════ */
+$('convo-search').addEventListener('input', e=>{
+  const q = e.target.value.toLowerCase();
+  document.querySelectorAll('.convo-item').forEach(item=>{
+    const name = (item.dataset.peerName||'').toLowerCase();
+    const user = (item.dataset.peerUser||'').toLowerCase();
+    item.style.display = (name.includes(q)||user.includes(q)) ? '' : 'none';
+  });
+});
+
+</script>
+
+<style>
+  /* Scrollbar */
+  ::-webkit-scrollbar{ width:5px; height:5px; }
+  ::-webkit-scrollbar-track{ background:transparent; }
+  ::-webkit-scrollbar-thumb{ background:#cbd5e0; border-radius:9999px; }
+  .dark ::-webkit-scrollbar-thumb{ background:#4a5568; }
+
+  /* WhatsApp doodle wallpaper via CSS */
+  #messages-container{
+    background-color: #efeae2;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Ccircle cx='30' cy='30' r='2' fill='%23c8c0b0' opacity='0.4'/%3E%3C/svg%3E");
+  }
+  .dark #messages-container{
+    background-color: #0b141a;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Ccircle cx='30' cy='30' r='2' fill='%23ffffff' opacity='0.03'/%3E%3C/svg%3E");
+  }
+
+  /* Teal color utilities */
+  .bg-teal { background-color: #008069; }
+  .text-teal { color: #008069; }
+  .bg-teal-light { background-color: #d9fdd3; }
+  .bg-teal-dark  { background-color: #005c4b; }
+
+  /* Auth banner */
+  .auth-banner{ background-color: #008069; }
+</style>
+</head>
+
+<body class="font-sans bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 h-screen overflow-hidden">
+
+<!-- ══════════════════════════════════════════
+     AUTH VIEW
+     ══════════════════════════════════════════ -->
+<div id="auth-view" class="h-screen flex flex-col">
+  <!-- Teal banner top -->
+  <div class="auth-banner h-32 w-full flex-shrink-0"></div>
+
+  <!-- Card -->
+  <div class="flex-1 flex items-start justify-center px-4 -mt-20">
+    <div class="w-full max-w-md bg-white dark:bg-gray-800 rounded-2xl shadow-2xl overflow-hidden">
+      <!-- Tabs -->
+      <div class="flex border-b border-gray-200 dark:border-gray-700">
+        <button id="show-signin"   class="flex-1 py-3 text-sm font-semibold text-teal border-b-2 border-teal">Sign In</button>
+        <button id="show-register" class="flex-1 py-3 text-sm font-semibold text-gray-500 hover:text-teal transition">Create Account</button>
+      </div>
+
+      <!-- Sign In Panel -->
+      <div id="signin-panel" class="p-6 space-y-4">
+        <div class="text-center mb-2">
+          <span class="text-3xl">🔐</span>
+          <h2 class="text-lg font-bold mt-1">Welcome to CipherChat</h2>
+          <p class="text-xs text-gray-400">End-to-End Encrypted Messaging</p>
+        </div>
+        <input id="si-email" type="email" placeholder="Email" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+        <input id="si-pass"  type="password" placeholder="Password" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+        <button id="btn-signin" class="w-full py-2.5 bg-teal text-white rounded-xl font-semibold hover:opacity-90 transition text-sm">Sign In</button>
+        <div class="flex gap-2">
+          <button id="btn-google" class="flex-1 py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-700 transition flex items-center justify-center gap-2">
+            <svg class="w-4 h-4" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.9 2.1 30.3 0 24 0 14.7 0 6.8 5.4 3 13.3l7.8 6C13 13.6 18.1 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.2-10.1 7.2-17z"/><path fill="#FBBC05" d="M10.8 28.6A14.4 14.4 0 0 1 9.5 24c0-1.6.3-3.1.8-4.6l-7.8-6A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.5 10.7l8.3-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.4 2.3-5.9 0-10.9-4-12.7-9.4l-8.3 6.1C6.8 42.6 14.7 48 24 48z"/></svg>
+            Google
+          </button>
+          <button id="btn-demo" class="flex-1 py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-700 transition">⚡ Quick Demo</button>
+        </div>
+      </div>
+
+      <!-- Register Panel -->
+      <div id="register-panel" class="p-6 space-y-3 hidden">
+        <div class="text-center mb-1">
+          <span class="text-3xl">✨</span>
+          <h2 class="text-lg font-bold mt-1">Create Account</h2>
+        </div>
+        <input id="reg-dispname"  type="text"     placeholder="Display Name"   class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+        <div class="relative">
+          <span class="absolute left-3 top-2.5 text-gray-400 text-sm">@</span>
+          <input id="reg-username" type="text" placeholder="username (3-24 chars)" class="w-full pl-7 pr-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+        </div>
+        <input id="reg-email"    type="email"    placeholder="Email"            class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+        <input id="reg-pass"     type="password" placeholder="Password"         class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+        <button id="btn-register"   class="w-full py-2.5 bg-teal text-white rounded-xl font-semibold hover:opacity-90 transition text-sm">Create Account</button>
+        <button id="btn-google-reg" class="w-full py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-700 transition flex items-center justify-center gap-2">
+          <svg class="w-4 h-4" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.9 2.1 30.3 0 24 0 14.7 0 6.8 5.4 3 13.3l7.8 6C13 13.6 18.1 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.2-10.1 7.2-17z"/><path fill="#FBBC05" d="M10.8 28.6A14.4 14.4 0 0 1 9.5 24c0-1.6.3-3.1.8-4.6l-7.8-6A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.5 10.7l8.3-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.4 2.3-5.9 0-10.9-4-12.7-9.4l-8.3 6.1C6.8 42.6 14.7 48 24 48z"/></svg>
+          Continue with Google
+        </button>
+        <p class="text-center text-xs text-gray-400">
+          Already have an account? <button id="show-signin" class="text-teal font-medium hover:underline">Sign in</button>
+        </p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════
+     APP VIEW
+     ══════════════════════════════════════════ -->
+<div id="app-view" class="hidden h-screen flex overflow-hidden">
+
+  <!-- ── SIDEBAR ── -->
+  <div id="sidebar" class="w-full md:w-80 lg:w-96 flex-shrink-0 flex flex-col bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 h-full overflow-hidden">
+
+    <!-- Sidebar Header -->
+    <div class="bg-teal px-4 py-3 flex items-center gap-3 flex-shrink-0">
+      <div id="sidebar-avatar" class="w-10 h-10 rounded-full bg-white bg-opacity-30 flex items-center justify-center text-white font-bold text-sm flex-shrink-0 cursor-pointer"></div>
+      <div class="flex-1 min-w-0">
+        <div id="sidebar-dispname" class="text-white text-sm font-semibold truncate"></div>
+        <div class="flex items-center gap-1">
+          <span id="sidebar-username" class="text-green-100 text-xs truncate"></span>
+          <button id="copy-username-btn" class="text-green-200 hover:text-white transition" title="Copy username">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="flex gap-1">
+        <button id="theme-toggle" class="text-white opacity-80 hover:opacity-100 p-1 rounded-lg hover:bg-white hover:bg-opacity-10 transition" title="Toggle theme">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/></svg>
+        </button>
+        <button id="signout-btn" class="text-white opacity-80 hover:opacity-100 p-1 rounded-lg hover:bg-white hover:bg-opacity-10 transition" title="Sign out">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Search + New Chat -->
+    <div class="p-3 border-b border-gray-100 dark:border-gray-700 flex gap-2 flex-shrink-0">
+      <div class="relative flex-1">
+        <svg class="absolute left-3 top-2.5 w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+        <input id="convo-search" type="text" placeholder="Search chats…" class="w-full pl-9 pr-3 py-2 rounded-xl bg-gray-100 dark:bg-gray-700 text-sm focus:outline-none" />
+      </div>
+      <button id="new-chat-btn" class="p-2 rounded-xl bg-teal text-white hover:opacity-90 transition" title="New Chat">
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+      </button>
+    </div>
+
+    <!-- Active Chats Label -->
+    <div class="px-4 pt-3 pb-1 flex-shrink-0">
+      <span class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Active Chats</span>
+    </div>
+
+    <!-- Conversation List -->
+    <div id="convo-list" class="flex-1 overflow-y-auto py-1">
+      <p class="text-xs text-center text-gray-400 mt-6 px-4">Loading…</p>
+    </div>
+
+    <!-- E2EE badge -->
+    <div class="px-4 py-2 border-t border-gray-100 dark:border-gray-700 flex-shrink-0">
+      <p class="text-xs text-center text-gray-400">🔒 Messages are end-to-end encrypted</p>
+    </div>
+  </div>
+
+  <!-- ── CHAT PANEL ── -->
+  <div id="chat-panel" class="flex-1 flex flex-col h-full overflow-hidden hidden md:flex">
+
+    <!-- Chat Placeholder -->
+    <div id="chat-placeholder" class="flex-1 flex flex-col items-center justify-center bg-chat dark:bg-chat-dark select-none">
+      <div class="text-6xl mb-4">🔐</div>
+      <h2 class="text-xl font-bold text-gray-700 dark:text-gray-200">CipherChat</h2>
+      <p class="text-sm text-gray-500 dark:text-gray-400 mt-2 text-center max-w-xs">
+        Select a conversation or search for a @username<br/>to start an encrypted chat
+      </p>
+      <div class="mt-6 px-4 py-2 rounded-full bg-teal text-white text-xs">AES-256-GCM • PBKDF2 • Zero-Knowledge</div>
+    </div>
+
+    <!-- Active Chat Window -->
+    <div id="chat-window" class="hidden flex-1 flex flex-col h-full overflow-hidden">
+
+      <!-- Chat Header -->
+      <div class="bg-teal px-4 py-3 flex items-center gap-3 flex-shrink-0 shadow-sm">
+        <button id="mobile-back" class="md:hidden text-white mr-1">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+        </button>
+        <div id="chat-peer-avatar" class="w-9 h-9 rounded-full bg-white bg-opacity-30 flex items-center justify-center text-white font-bold text-sm flex-shrink-0"></div>
+        <div class="flex-1 min-w-0">
+          <div id="chat-peer-name" class="text-white font-semibold text-sm truncate"></div>
+          <div id="chat-peer-user" class="text-green-100 text-xs truncate"></div>
+        </div>
+        <div class="flex gap-1">
+          <button id="btn-ciphertext" class="text-xs text-white bg-white bg-opacity-10 hover:bg-opacity-20 px-2 py-1 rounded-lg transition">🔍 View Ciphertext</button>
+          <button id="btn-key-info"   class="text-white opacity-80 hover:opacity-100 p-1.5 rounded-lg hover:bg-white hover:bg-opacity-10 transition" title="Key Info & Passphrase">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Messages -->
+      <div id="messages-container" class="flex-1 overflow-y-auto px-4 py-4 space-y-1"></div>
+
+      <!-- Recording Indicator -->
+      <div id="recording-indicator" class="hidden bg-red-50 dark:bg-red-900/20 px-4 py-2 flex items-center gap-3 border-t border-red-100 dark:border-red-800 flex-shrink-0">
+        <div class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
+        <span class="text-xs text-red-600 dark:text-red-400 font-medium">Recording…</span>
+        <span id="recording-timer" class="text-xs text-red-500 font-mono">0:00</span>
+        <button id="cancel-recording" class="ml-auto text-xs text-red-500 hover:text-red-700 font-medium">✕ Cancel</button>
+      </div>
+
+      <!-- Input Bar -->
+      <div class="bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 px-3 py-2 flex items-end gap-2 flex-shrink-0 relative">
+        <!-- Emoji Picker -->
+        <div id="emoji-picker" class="hidden absolute bottom-16 left-3 w-72 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-xl p-3 grid grid-cols-10 gap-1 z-20"></div>
+
+        <button id="emoji-btn" class="p-2 text-gray-400 hover:text-teal transition rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 flex-shrink-0">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="10"/><path d="M8 13s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+        </button>
+
+        <button id="attach-btn" class="p-2 text-gray-400 hover:text-teal transition rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 flex-shrink-0">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"/></svg>
+        </button>
+        <input id="file-input" type="file" accept="image/*,video/*,audio/*" class="hidden" />
+
+        <textarea id="msg-input" rows="1" placeholder="Message…" class="flex-1 resize-none bg-gray-100 dark:bg-gray-700 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal max-h-28 overflow-y-auto"></textarea>
+
+        <button id="voice-btn" class="p-2 text-gray-400 hover:text-teal transition rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 flex-shrink-0">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"/></svg>
+        </button>
+
+        <button id="send-btn" class="p-2.5 bg-teal text-white rounded-xl hover:opacity-90 transition flex-shrink-0">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════
+     MODALS
+     ══════════════════════════════════════════ -->
+
+<!-- New Chat / Search Modal -->
+<div id="search-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 p-4">
+  <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+    <div class="bg-teal px-5 py-4 flex items-center justify-between">
+      <h3 class="text-white font-semibold">New Chat by @username</h3>
+      <button id="search-modal-close" class="text-white opacity-80 hover:opacity-100">
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="p-5">
+      <div class="relative mb-4">
+        <span class="absolute left-3 top-2.5 text-gray-400 text-sm">@</span>
+        <input id="search-input" type="text" placeholder="username" class="w-full pl-8 pr-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+      </div>
+      <div id="search-results">
+        <p class="text-xs text-gray-400 text-center py-4">Type a @username to search</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Key Info / Passphrase Modal -->
+<div id="key-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 p-4">
+  <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+    <div class="bg-teal px-5 py-4 flex items-center justify-between">
+      <h3 class="text-white font-semibold">🔑 Encryption Key Info</h3>
+      <button id="key-modal-close" class="text-white opacity-80 hover:opacity-100">
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="p-5 space-y-4">
+      <div class="bg-gray-50 dark:bg-gray-700 rounded-xl p-4">
+        <p class="text-xs text-gray-400 mb-2 font-medium uppercase tracking-wider">SHA-256 Key Fingerprint</p>
+        <p id="key-fingerprint" class="font-mono text-xs break-all text-gray-700 dark:text-gray-200 leading-5"></p>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1.5">Custom Shared Passphrase <span class="text-gray-400 font-normal">(optional — both peers must use the same)</span></label>
+        <input id="custom-pass-input" type="password" placeholder="Leave blank to use default key" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal" />
+      </div>
+      <button id="apply-passphrase" class="w-full py-2.5 bg-teal text-white rounded-xl font-semibold hover:opacity-90 transition text-sm">Apply & Re-derive Key</button>
+      <p class="text-xs text-gray-400 text-center">Messages encrypted with a custom passphrase can only be decrypted by peers who set the same passphrase for this chat.</p>
+    </div>
+  </div>
+</div>
+
+<!-- Lightbox Modal -->
+<div id="lightbox-modal" class="hidden fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-50 p-4">
+  <button id="lightbox-close" class="absolute top-4 right-4 text-white opacity-70 hover:opacity-100">
+    <svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+  </button>
+  <a id="lightbox-download" class="absolute top-4 left-4 text-white opacity-70 hover:opacity-100" title="Download">
+    <svg class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+  </a>
+  <img id="lightbox-img" src="" class="max-w-full max-h-full rounded-xl shadow-2xl" />
+</div>
+
+</body>
+</html>
