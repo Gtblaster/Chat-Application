@@ -2,11 +2,18 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Anyone with the room ID (SHA-256 hash of the secret code) can read/write.
-    // The room ID itself is not guessable — it's a 64-char hex hash.
-    match /rooms/{roomId}/messages/{msgId} {
-      allow read, create : if true;
-      allow update, delete : if false;
+    match /rooms/{roomId} {
+      allow read, write : if true;
+
+      // Messages: anyone in the room can read/create/update/delete
+      match /messages/{msgId} {
+        allow read, create, update, delete : if true;
+      }
+
+      // Sessions: track active viewers per room
+      match /sessions/{sessionId} {
+        allow read, write, delete : if true;
+      }
     }
   }
 }
